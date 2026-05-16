@@ -15,6 +15,18 @@
     );
   }
 
+  function normalizeSplitCents(text) {
+    return text
+      // "$ 12 97" or "$12 97" -> "$12.97"
+      .replace(/([$€£])\s*(\d{1,4})\s+(\d{2})(?!\d)/g, "$1$2.$3")
+
+      // "$12. 97" -> "$12.97"
+      .replace(/([$€£])\s*(\d{1,4})\s*[.,]\s+(\d{2})(?!\d)/g, "$1$2.$3")
+
+      // "$12\n97" -> "$12.97"
+      .replace(/([$€£])\s*(\d{1,4})\s*\n\s*(\d{2})(?!\d)/g, "$1$2.$3");
+  }
+
   function visibleText(element) {
     return Array.from(element.childNodes)
       .map((node) => {
@@ -68,7 +80,7 @@
     /(?:([$€£¥])\s*)?((?:\d{1,3}(?:[.,\s'’]\d{3})+|\d+)(?:[.,]\d{1,2})?)(?:\s*([$€£¥]|USD|EUR|GBP|CHF|CAD|AUD))?/i;
 
   function parsePriceFromText(text) {
-    const compact = text.replace(/\s+/g, " ").trim();
+    const compact = normalizeSplitCents(text).replace(/\s+/g, " ").trim();
 
     if (!CURRENCY_RE.test(compact)) return null;
 
@@ -79,13 +91,25 @@
     const numberPart = match[2];
     const trailingCurrency = match[3] || "";
 
+    let currency = leadingCurrency || trailingCurrency;
+
+    // Fallback: if the regex matched the number but missed a separated currency
+    // symbol/code elsewhere in the same visible container, recover it here.
+    if (!currency) {
+      const currencyMatch = compact.match(/[$€£¥]|USD|EUR|GBP|CHF|CAD|AUD/i);
+      currency = currencyMatch ? currencyMatch[0] : "";
+    }
+
     const value = parseLocalizedNumber(numberPart);
     if (value === null) return null;
 
+    const currencyIndex = currency ? compact.indexOf(currency) : -1;
+    const numberIndex = compact.indexOf(numberPart);
+
     return {
       value,
-      currency: leadingCurrency || trailingCurrency,
-      trailing: Boolean(trailingCurrency && !leadingCurrency)
+      currency,
+      trailing: currencyIndex > numberIndex
     };
   }
 
@@ -94,11 +118,15 @@
 
     if (!price.currency) return rounded;
 
-    if (/^[A-Z]{3}$/i.test(price.currency) || price.trailing) {
-      return `${rounded} ${price.currency.toUpperCase()}`;
+    const currency = /^[A-Z]{3}$/i.test(price.currency)
+      ? price.currency.toUpperCase()
+      : price.currency;
+
+    if (/^[A-Z]{3}$/i.test(currency) || price.trailing) {
+      return `${rounded} ${currency}`;
     }
 
-    return `${price.currency}${rounded}`;
+    return `${currency}${rounded}`;
   }
 
   function isLikelyPriceContainer(element) {
@@ -113,6 +141,59 @@
       CURRENCY_RE.test(text) &&
       /\d/.test(text)
     );
+  }
+
+
+  function extractWalmartCurrentPrice(text) {
+    const compact = text.replace(/\s+/g, " ").trim();
+
+    const currentMatch = compact.match(
+      /current price\s+now\s+([$€£¥]\s*\d[\d,.\s'’]*\d?)/i
+    );
+
+    if (currentMatch) {
+      return currentMatch[1];
+    }
+
+    const nowMatch = compact.match(
+      /\bnow\s+([$€£¥]\s*\d[\d,.\s'’]*\d?)/i
+    );
+
+    if (nowMatch) {
+      return nowMatch[1];
+    }
+
+    return null;
+  }
+
+  function runWalmart(root = document.body) {
+    if (!location.hostname.includes("walmart.")) return;
+
+    const elements = root.querySelectorAll(
+      '[data-automation-id="product-price"], [data-test-id="gpt-global-product-price"]'
+    );
+
+    for (const element of elements) {
+      if (element.dataset.priceRounded === "true") continue;
+
+      const rawText = visibleText(element);
+      const currentPriceText = extractWalmartCurrentPrice(rawText);
+
+      console.debug("[Price Rounder Walmart]", {
+        rawText,
+        currentPriceText,
+        element
+      });
+
+      if (!currentPriceText) continue;
+
+      const parsed = parsePriceFromText(currentPriceText);
+      if (!parsed) continue;
+      if (Number.isInteger(parsed.value)) continue;
+
+      element.textContent = formatRoundedPrice(parsed);
+      element.dataset.priceRounded = "true";
+    }
   }
 
   function findPriceContainers(root = document.body) {
@@ -142,7 +223,11 @@
   function processPriceContainer(element) {
     if (element.dataset.priceRounded === "true") return;
 
-    const parsed = parsePriceFromText(visibleText(element));
+    const rawText = visibleText(element);
+    console.debug("[Price Rounder candidate]", rawText, element);
+    const parsed = parsePriceFromText(rawText);
+
+    //const parsed = parsePriceFromText(visibleText(element));
     if (!parsed) return;
     if (Number.isInteger(parsed.value)) return;
 
@@ -152,6 +237,8 @@
 
   function run(root = document.body) {
     if (!root) return;
+
+    runWalmart(root);
 
     for (const element of findPriceContainers(root)) {
       processPriceContainer(element);
