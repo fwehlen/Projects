@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Price Rounder",
+  "version": "0.1.0",
+  "description": "Rounds visible prices up to the nearest integer.",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
